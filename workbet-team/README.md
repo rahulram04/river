@@ -1,6 +1,6 @@
 # Workbet Team Edition
 
-A runnable, separate development MVP based on the earlier Workbet Jira prediction-market pitch. This package is not an update to the GitHub main branch. It starts with an empty SQLite database; no seeded customers, usage, revenue, trades or agent predictions. Test users exist only in an isolated test database.
+A runnable, separate development MVP based on the earlier Workbet Jira prediction-market pitch. This is an additive development edition in the existing repository; the original Jira MVP is preserved. It starts with an empty SQLite database; no seeded customers, usage, revenue, trades or agent predictions. Test users exist only in an isolated test database.
 
 ## Run locally (macOS / Linux)
 
@@ -48,3 +48,13 @@ The included test verifies real separate registration, invite membership, cross-
 ## YC recording (under 2 minutes)
 
 Record this app with two actual consenting users in a test workspace. Clearly identify any test deliverables and agent test runs as demonstrations. Show company workspace > open Jira-linked market (or clearly identify manual contract) > second user buys YES > agent submits independent forecast > verified status changes > settlement and aggregate insights. Only claim customer/user counts that reflect real external usage, not test accounts. No customer logos or fabricated metrics.
+
+## Repeatable agent-driven acceptance demo
+
+```bash
+pip install pytest httpx playwright
+playwright install chromium
+python demo_agent.py
+```
+
+This runs actual browser interactions against the real FastAPI application and a fresh, isolated SQLite database through an in-process browser test transport. It exercises registration, invites, tenant isolation, agent keys, assignment, trade quotes and buy/sell orders, forecast scoring, manual evidence, Jira import and changelog settlement using a disclosed Jira fixture, and analytics. The agent is deterministic QA software, not an external LLM; all identities and tasks are test fixtures. Actual external Jira and model credentials have not been tested. Do not count demo participants as customers. To record the browser workflow, install Playwright's FFmpeg with `playwright install ffmpeg` and set `WORKBET_DEMO_RECORD` to a local output directory. The normal app remains available via `python -m uvicorn app:app --port 8000`.
