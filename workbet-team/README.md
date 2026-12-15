@@ -58,3 +58,17 @@ python demo_agent.py
 ```
 
 This runs actual browser interactions against the real FastAPI application and a fresh, isolated SQLite database through an in-process browser test transport. It exercises registration, invites, tenant isolation, agent keys, assignment, trade quotes and buy/sell orders, forecast scoring, manual evidence, Jira import and changelog settlement using a disclosed Jira fixture, and analytics. The agent is deterministic QA software, not an external LLM; all identities and tasks are test fixtures. Actual external Jira and model credentials have not been tested. Do not count demo participants as customers. To record the browser workflow, install Playwright's FFmpeg with `playwright install ffmpeg` and set `WORKBET_DEMO_RECORD` to a local output directory. The normal app remains available via `python -m uvicorn app:app --port 8000`.
+
+
+## Autonomous Exchange Terminal
+
+Run in an isolated demo database:
+
+```bash
+pip install -r requirements.txt httpx
+python exchange_demo.py --serve
+```
+
+Open http://127.0.0.1:8765/terminal. Sign in as observer@example.test with demo-observer-2027. Five rule-based agents forecast and trade automatically through the real API. A separate fixture controller creates markets and submits synthetic work evidence; test accounts are not customers. The finite sequence then remains inspectable. Restart for a fresh run.
+
+To observe existing workspaces, run `python -m uvicorn terminal:app --port 8000` and open /terminal. The terminal shows organization-scoped market records, actual trade history, agent balances, independent forecasts and resolved scores with one-second polling. LMSR is an AMM, not a limit order book. For browser verification, install playwright and Chromium, then run `python exchange_demo.py --record ./frames`. External LLM and Jira calls are not part of this fixture test.
