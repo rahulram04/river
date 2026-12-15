@@ -31,6 +31,8 @@ def initialize():
         CREATE TABLE IF NOT EXISTS forecasts(id TEXT PRIMARY KEY,task TEXT REFERENCES tasks(id),uid TEXT REFERENCES users(id),p REAL NOT NULL,evidence TEXT,at REAL,UNIQUE(task,uid));
         CREATE TABLE IF NOT EXISTS agent_keys(token TEXT PRIMARY KEY,uid TEXT REFERENCES users(id),created REAL);
         CREATE TABLE IF NOT EXISTS agent_profiles(uid TEXT PRIMARY KEY REFERENCES users(id),model TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS contract_specs(task TEXT PRIMARY KEY REFERENCES tasks(id),criteria TEXT NOT NULL,evidence_source TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS event_checks(event TEXT PRIMARY KEY REFERENCES events(id),checks TEXT NOT NULL);
         ''')
 initialize()
 
@@ -101,7 +103,7 @@ def create_agent(p:Agent,r:Request):
         u=auth(c,r); admin(u); a=create_user(c,u['org'],p.name,uid()+'@agent.invalid',secrets.token_urlsafe(32),'member','agent'); key=secrets.token_urlsafe(32); c.execute('INSERT INTO agent_keys VALUES(?,?,?)',(tokenhash(key),a['id'],now())); c.execute('INSERT INTO agent_profiles VALUES(?,?)',(a['id'],p.model)); return {'agent':public_user(a),'api_key':key}
 
 class Task(BaseModel):
-    title:str=Field(min_length=1,max_length=180); team:str=Field(default='Engineering',min_length=1,max_length=80); owner:str|None=None; deadline:datetime; policy:str='cutoff'
+    title:str=Field(min_length=1,max_length=180); team:str=Field(default='Engineering',min_length=1,max_length=80); owner:str|None=None; deadline:datetime; policy:str='cutoff'; criteria:list[str]=Field(default_factory=list,max_length=12); evidence_source:str=Field(default='Administrator status attestation',max_length=200)
 def create_task(c,u,p,source='manual',external=None):
     admin(u)
     if p.deadline.tzinfo is None: fail(400,'Deadline requires timezone')
@@ -112,7 +114,9 @@ def create_task(c,u,p,source='manual',external=None):
     t=uid()
     try: c.execute('INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(t,u['org'],p.title,p.team,p.owner,source,external,end,'OPEN',None,now(),p.policy))
     except sqlite3.IntegrityError: fail(409,'Issue already imported')
-    c.execute('INSERT INTO markets(task) VALUES(?)',(t,)); return t
+    criteria=[x.strip() for x in p.criteria]
+    if any(not x or len(x)>300 for x in criteria) or len(set(criteria))!=len(criteria): fail(400,'Acceptance checks must be distinct, nonempty and at most 300 characters')
+    c.execute('INSERT INTO contract_specs VALUES(?,?,?)',(t,json.dumps(criteria),'Jira status-category changelog' if source=='jira' else p.evidence_source)); c.execute('INSERT INTO markets(task) VALUES(?)',(t,)); return t
 @app.post('/api/tasks')
 def new_task(p:Task,r:Request):
     with db() as c: return {'id':create_task(c,auth(c,r),p)}
@@ -135,14 +139,16 @@ def sweep(c,org):
         if t['source']=='jira': continue # no guessed resolution; requires live history sync
         last=c.execute('SELECT status FROM events WHERE task=? AND at<=? ORDER BY at DESC LIMIT 1',(t['id'],t['deadline'])).fetchone()
         settle(c,t['id'],'YES' if t['policy']=='cutoff' and last and last['status']=='DONE' else 'NO')
-class Event(BaseModel): status:str; evidence:str=Field(min_length=3,max_length=1000)
+class Event(BaseModel): status:str; evidence:str=Field(min_length=3,max_length=1000); checks:list[str]=Field(default_factory=list,max_length=12)
 @app.post('/api/tasks/{t}/status')
 def status(t:str,p:Event,r:Request):
     with db() as c:
         u=auth(c,r); a=get_task(c,u,t); admin(u)
         if a['source']!='manual': fail(400,'Jira-linked work must be synced from Jira')
         if p.status not in ('OPEN','IN_PROGRESS','DONE'): fail(400,'Invalid status')
-        sweep(c,u['org']); at=now(); c.execute('UPDATE tasks SET status=?,done_at=? WHERE id=?',(p.status,at if p.status=='DONE' else None,t)); c.execute('INSERT INTO events VALUES(?,?,?,?,?,?)',(uid(),t,u['id'],p.status,p.evidence,at))
+        spec=c.execute('SELECT criteria FROM contract_specs WHERE task=?',(t,)).fetchone(); required=json.loads(spec['criteria']) if spec else []
+        if p.status=='DONE' and set(p.checks)!=set(required): fail(400,'Attest every acceptance check before recording Done')
+        sweep(c,u['org']); at=now(); event_id=uid(); c.execute('UPDATE tasks SET status=?,done_at=? WHERE id=?',(p.status,at if p.status=='DONE' else None,t)); c.execute('INSERT INTO events VALUES(?,?,?,?,?,?)',(event_id,t,u['id'],p.status,p.evidence,at)); c.execute('INSERT INTO event_checks VALUES(?,?)',(event_id,json.dumps(p.checks)))
         if p.status=='DONE' and at<=a['deadline'] and a['policy']=='early_done': settle(c,t,'YES')
         return {'ok':True}
 class Trade(BaseModel): outcome:str; side:str='BUY'; shares:int=Field(ge=1,le=1000); limit_cents:int|None=Field(default=None,ge=0); order_id:str|None=None
@@ -239,7 +245,7 @@ def workspace(r:Request):
     with db() as c:
         u=auth(c,r); sweep(c,u['org']); u=c.execute('SELECT * FROM users WHERE id=?',(u['id'],)).fetchone(); o=c.execute('SELECT * FROM orgs WHERE id=?',(u['org'],)).fetchone(); org=u['org']; members=[public_user(x) for x in c.execute('SELECT * FROM users WHERE org=? ORDER BY created',(org,))]; tasks=[]
         for x in c.execute('SELECT t.*,m.y,m.n,m.b,m.status AS market_status,m.winner,m.settled FROM tasks t JOIN markets m ON m.task=t.id WHERE t.org=? ORDER BY t.created DESC',(org,)):
-            v=dict(x); v['p']=prob(x['y'],x['n'],x['b']); v['history']=[dict(z) for z in c.execute('SELECT p,at FROM trades WHERE task=? ORDER BY at',(x['id'],))]; v['holdings']=[dict(z) for z in c.execute('SELECT outcome,shares FROM holdings WHERE task=? AND uid=? AND shares>0',(x['id'],u['id']))]; v['forecast']=row(c.execute('SELECT p,evidence,at FROM forecasts WHERE task=? AND uid=?',(x['id'],u['id'])).fetchone()); v['events']=[dict(z) for z in c.execute('SELECT status,evidence,at FROM events WHERE task=? ORDER BY at DESC',(x['id'],))]; tasks.append(v)
+            v=dict(x); spec=c.execute('SELECT * FROM contract_specs WHERE task=?',(x['id'],)).fetchone(); v['criteria']=json.loads(spec['criteria']) if spec else []; v['evidence_source']=spec['evidence_source'] if spec else 'Legacy status record'; v['p']=prob(x['y'],x['n'],x['b']); v['history']=[dict(z) for z in c.execute('SELECT p,at FROM trades WHERE task=? ORDER BY at',(x['id'],))]; v['holdings']=[dict(z) for z in c.execute('SELECT outcome,shares FROM holdings WHERE task=? AND uid=? AND shares>0',(x['id'],u['id']))]; v['forecast']=row(c.execute('SELECT p,evidence,at FROM forecasts WHERE task=? AND uid=?',(x['id'],u['id'])).fetchone()); v['events']=[dict(z) for z in c.execute('SELECT status,evidence,at FROM events WHERE task=? ORDER BY at DESC',(x['id'],))]; tasks.append(v)
         stats=[]
         for kind in ['human','agent']:
             fs=c.execute('SELECT f.p,m.winner FROM forecasts f JOIN users u ON u.id=f.uid JOIN markets m ON m.task=f.task WHERE u.org=? AND u.kind=? AND m.status=\'RESOLVED\'',(org,kind)).fetchall(); ts=[x for x in tasks if x['owner'] and any(z['id']==x['owner'] and z['kind']==kind for z in members) and x['market_status']=='RESOLVED']; stats.append({'kind':kind,'forecast_count':len(fs),'brier':sum((f['p']-(f['winner']=='YES'))**2 for f in fs)/len(fs) if fs else None,'deliverables':len(ts),'on_time':sum(x['winner']=='YES' for x in ts),'on_time_rate':sum(x['winner']=='YES' for x in ts)/len(ts) if ts else None})
